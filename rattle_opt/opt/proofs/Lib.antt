@@ -1,0 +1,438 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from RattleGenerated.Prelude use ThisTarget, ℤ
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Numbers.Bits use to_f32
+from Rattle.core.specs.Numbers.Simd use bools, select_lanes, u16, u32
+from Rattle.dsp_core.specs.Lemmas.Fixed24 use bit_and_clear_low_bits
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use
+    cast_u16_to_u32_lane, each_item_nat_lt, fin4_cases, get_elem_to_get_or, get_or_set_step,
+    get_or_take16, u_cmp_lane, u_select_lane
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use u_bin_lane, u_splat_lane
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use simd_cast64
+from Rattle.openblas_base.specs use bf16_to_f32_bits_spec, bf16_to_f64_spec, lane_f64
+from Rattle.openblas_opt.crate.needs use
+    bf16_to_f32_bits_branchless-returns-goal,
+    bf16_to_f32_bits_u16x16-returns-clause-hi-goal,
+    bf16_to_f32_bits_u16x16-returns-clause-lo-goal,
+    dbf16tod_opt-vec16-preserved-goal,
+    sbf16tos_opt-vec16-preserved-goal,
+    widen_u32_4_to_f64x4-returns-goal
+from Rattle.openblas_opt.specs use bf16_branchless_16
+from RattleIeee.Convert use rounded
+from RattleIeee.Float use binary64
+from native.Bits use bit_and-le_right, bit_and-two-pow-sub-one, bit_or-lt-two-pow
+from native.Bool use eqb, ltb
+from native.List use drop, elements, get_or, length, lengths, replicate, take
+from native.Nat use mod-eq_of_lt
+from std.Bool use cond, false, true
+from std.List use List, [], map, zip_with, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Core Regime A equivalence theorem: for every 16-bit bfloat16 value `b < 65536`,
+-- the branchless 16-bit canonicalization shifted by 16 equals the exact 5-case `switch` spec.
+pub bf16_branchless_eq_spec :
+    (b : ℕ) → b < 65536 → bf16_branchless_16 b * 65536 ≡ bf16_to_f32_bits_spec b
+bf16_branchless_eq_spec b hb =
+    let ha : bit_and b 32767 ≡ b % 32768 = bit_and-two-pow-sub-one 15 b in
+    let htop : bit_and b 65408 ≡ (b / 128) * 128 = bit_and_clear_low_bits 16 7 b omega hb in
+    let hsign : bit_and b 32768 ≡ (b / 32768) * 32768 = bit_and_clear_low_bits 16 15 b omega hb in
+    let hmant : bit_and b 127 ≡ b % 128 = bit_and-two-pow-sub-one 7 b in
+    let c1 : (b % 32768 < 128) ⊎ (128 ≤ b % 32768) = omega in
+    elim c1 [
+        inl hsub ↦
+            let cs : (b < 32768) ⊎ (32768 ≤ b) = omega in
+            elim cs [
+                inl hpos ↦ grind only (hb, ha, htop, hsign, hsub, hpos)
+              | inr hneg ↦ grind only (hb, ha, htop, hsign, hsub, hneg)
+            ]
+      | inr hge ↦
+            let c2 : (32640 < b % 32768) ⊎ (b % 32768 ≤ 32640) = omega in
+            elim c2 [
+                inl hnan ↦
+                    let cs : (b < 32768) ⊎ (32768 ≤ b) = omega in
+                    elim cs [
+                        inl hpos ↦ grind only (hb, ha, htop, hmant, hge, hnan, hpos)
+                      | inr hneg ↦ grind only (hb, ha, htop, hmant, hge, hnan, hneg)
+                    ]
+              | inr hnorm ↦
+                    let cs : (b < 32768) ⊎ (32768 ≤ b) = omega in
+                    elim cs [
+                        inl hpos ↦ grind only (hb, ha, htop, hmant, hge, hnorm, hpos)
+                      | inr hneg ↦ grind only (hb, ha, htop, hmant, hge, hnorm, hneg)
+                    ]
+            ]
+    ]
+
+-- Range preservation: `bf16_branchless_16 b < 65536` whenever `b < 65536`.
+pub bf16_branchless_lt_65536 : (b : ℕ) → b < 65536 → bf16_branchless_16 b < 65536
+bf16_branchless_lt_65536 b hb =
+    let hsign : bit_and b 32768 ≤ 32768 = bit_and-le_right b 32768 in
+    let hfl : cond (ltb (bit_and b 32767) 128) (bit_and b 32768) b < 65536 =
+        grind only (hb, hsign) in
+    let hor : bit_or (cond (ltb (bit_and b 32767) 128) (bit_and b 32768) b) 64 < 65536 =
+        bit_or-lt-two-pow 16 (cond (ltb (bit_and b 32767) 128) (bit_and b 32768) b) 64 hfl omega in
+    grind only (hfl, hor)
+
+pub ruleset default_tactic = (
+    auto, with_elements, elements, lengths, bit_or-lt-two-pow, mod-eq_of_lt,
+    get_elem_to_get_or, get_or_set_step, get_or_take16,
+    bf16_branchless_eq_spec, bf16_branchless_lt_65536
+)
+
+pub bf16_to_f32_bits_branchless-returns {𝓁} : bf16_to_f32_bits_branchless-returns-goal {𝓁}
+bf16_to_f32_bits_branchless-returns known =
+    let hb : known.args.b < 65536 = omega in
+    let hlt : bf16_branchless_16 known.args.b < 65536 = bf16_branchless_lt_65536 known.args.b hb in
+    let heq : bf16_branchless_16 known.args.b * 65536 ≡ bf16_to_f32_bits_spec known.args.b =
+        bf16_branchless_eq_spec known.args.b hb in
+    let hmod : (bf16_branchless_16 known.args.b * 65536) % 4294967296 ≡ bf16_branchless_16 known.args.b * 65536 =
+        mod-eq_of_lt (omega only hlt) in
+    grind (known, heq, hmod)
+
+-- Helper: extract one lane `k < 16` of the 16-lane SIMD canonicalization (`quiet`).
+u16x16_quiet_lane :
+    (v sp7fff a sp0080 sp7f80 sp8000 sign flushed sp0040 qnan quiet : List ℕ)
+    (m_sub m_nan : List ℤ) (k : ℕ)
+    → length v ≡ 16 → length flushed ≡ 16 → k < 16
+    → sp7fff ≡ replicate 16 32767
+    → a ≡ zip_with u16.and v sp7fff
+    → sp0080 ≡ replicate 16 128
+    → bools m_sub ≡ zip_with ltb a sp0080
+    → sp7f80 ≡ replicate 16 32640
+    → bools m_nan ≡ zip_with ltb sp7f80 a
+    → sp8000 ≡ replicate 16 32768
+    → sign ≡ zip_with u16.and v sp8000
+    → flushed ≡ select_lanes (bools m_sub) sign v
+    → sp0040 ≡ replicate 16 64
+    → qnan ≡ zip_with u16.or flushed sp0040
+    → quiet ≡ select_lanes (bools m_nan) qnan flushed
+    → get_or quiet k 0 ≡ bf16_branchless_16 (get_or v k 0)
+u16x16_quiet_lane v sp7fff a sp0080 sp7f80 sp8000 sign flushed sp0040 qnan quiet m_sub m_nan k
+    hv hlen_fl hk hsp7fff ha hsp0080 hmsub hsp7f80 hmnan hsp8000 hsign hfl hsp0040 hqnan hquiet =
+    let h_sp7fff = u_splat_lane 16 32767 k sp7fff hsp7fff hk in
+    let ha_k = u_bin_lane u16.and v sp7fff a k ha (omega only (hv, hk)) (grind only (hsp7fff, lengths, hk)) in
+    let hlen_a : length a ≡ 16 = grind only (ha, hv, hsp7fff, lengths) in
+    let h_sp0080 = u_splat_lane 16 128 k sp0080 hsp0080 hk in
+    let hmsub_k = u_cmp_lane ltb a sp0080 m_sub k hmsub (omega only (hlen_a, hk)) (grind only (hsp0080, lengths, hk)) in
+    let h_sp7f80 = u_splat_lane 16 32640 k sp7f80 hsp7f80 hk in
+    let hmnan_k = u_cmp_lane ltb sp7f80 a m_nan k hmnan (grind only (hsp7f80, lengths, hk)) (omega only (hlen_a, hk)) in
+    let h_sp8000 = u_splat_lane 16 32768 k sp8000 hsp8000 hk in
+    let hsign_k = u_bin_lane u16.and v sp8000 sign k hsign (omega only (hv, hk)) (grind only (hsp8000, lengths, hk)) in
+    let hlen_sign : length sign ≡ 16 = grind only (hsign, hv, hsp8000, lengths) in
+    let hlen_msub : k < length (bools m_sub) = grind only (hmsub, hlen_a, hsp0080, lengths, hk) in
+    let hfl_k = u_select_lane m_sub sign v flushed k hfl hlen_msub (omega only (hlen_sign, hk)) (omega only (hv, hk)) in
+    let h_sp0040 = u_splat_lane 16 64 k sp0040 hsp0040 hk in
+    let hqnan_k = u_bin_lane u16.or flushed sp0040 qnan k hqnan (omega only (hlen_fl, hk)) (grind only (hsp0040, lengths, hk)) in
+    let hlen_qnan : length qnan ≡ 16 = grind only (hqnan, hlen_fl, hsp0040, lengths) in
+    let hlen_mnan : k < length (bools m_nan) = grind only (hmnan, hlen_a, hsp7f80, lengths, hk) in
+    let hquiet_k = u_select_lane m_nan qnan flushed quiet k hquiet hlen_mnan (omega only (hlen_qnan, hk)) (omega only (hlen_fl, hk)) in
+    grind only (h_sp7fff, ha_k, h_sp0080, hmsub_k, h_sp7f80, hmnan_k, h_sp8000, hsign_k, hfl_k, h_sp0040, hqnan_k, hquiet_k)
+
+pub bf16_to_f32_bits_u16x16-returns-clause-lo {𝓁} : bf16_to_f32_bits_u16x16-returns-clause-lo-goal {𝓁}
+bf16_to_f32_bits_u16x16-returns-clause-lo known l hl =
+    let hk : l < 16 = omega only hl in
+    let hq : get_or known.select-quiet.result l 0 ≡ bf16_branchless_16 (get_or known.args.v l 0) =
+        u16x16_quiet_lane
+            known.args.v known.splat.result known.bitand-a.result known.splat-2.result
+            known.splat-3.result known.splat-4.result known.bitand-sign.result
+            known.select-flushed.result known.splat-5.result known.bitor-qnan.result
+            known.select-quiet.result known.simd_lt-is_sub.result known.simd_gt-is_nan.result l
+            known.ranges.v-length known.select-flushed.range-length hk
+            known.splat.ensures.value known.bitand-a.ensures.value
+            known.splat-2.ensures.value known.simd_lt-is_sub.ensures.value
+            known.splat-3.ensures.value known.simd_gt-is_nan.ensures.value
+            known.splat-4.ensures.value known.bitand-sign.ensures.value
+            known.select-flushed.ensures.value known.splat-5.ensures.value
+            known.bitor-qnan.ensures.value known.select-quiet.ensures.value in
+    let hex : get_or known.extract.result l 0 ≡ get_or known.select-quiet.result l 0 =
+        grind (elements, known.extract.ensures.value, hl) in
+    let hvl : get_or known.args.v l 0 < 65536 = known.ranges.v-lanes l hk in
+    let hlt16 : get_or known.extract.result l 0 < 65536 =
+        let hblt = bf16_branchless_lt_65536 (get_or known.args.v l 0) hvl in
+        grind only (hex, hq, hblt) in
+    let hcast : get_or known.cast.result l 0 ≡ get_or known.extract.result l 0 =
+        cast_u16_to_u32_lane known.extract.result known.cast.result l
+            known.cast.ensures.value (omega only (known.extract.range-length, hl)) hlt16 in
+    let hsh_sp = u_splat_lane 8 16 l known.splat-sh16.result known.splat-sh16.ensures.value hl in
+    let hshl = u_bin_lane u32.shl known.cast.result known.splat-sh16.result known.shl-lo.result l
+        known.shl-lo.ensures.value
+        (omega only (known.cast.range-length, hl))
+        (omega only (known.splat-sh16.range-length, hl)) in
+    let hspec = bf16_branchless_eq_spec (get_or known.args.v l 0) hvl in
+    let hblt = bf16_branchless_lt_65536 (get_or known.args.v l 0) hvl in
+    let hmod : (bf16_branchless_16 (get_or known.args.v l 0) * 65536) % 4294967296
+             ≡ bf16_branchless_16 (get_or known.args.v l 0) * 65536 =
+        mod-eq_of_lt (omega only hblt) in
+    grind only (hq, hex, hcast, hsh_sp, hshl, hmod, hspec)
+
+pub bf16_to_f32_bits_u16x16-returns-clause-hi {𝓁} : bf16_to_f32_bits_u16x16-returns-clause-hi-goal {𝓁}
+bf16_to_f32_bits_u16x16-returns-clause-hi known l hl =
+    let hk : 8 + l < 16 = omega only hl in
+    let hq : get_or known.select-quiet.result (8 + l) 0 ≡ bf16_branchless_16 (get_or known.args.v (8 + l) 0) =
+        u16x16_quiet_lane
+            known.args.v known.splat.result known.bitand-a.result known.splat-2.result
+            known.splat-3.result known.splat-4.result known.bitand-sign.result
+            known.select-flushed.result known.splat-5.result known.bitor-qnan.result
+            known.select-quiet.result known.simd_lt-is_sub.result known.simd_gt-is_nan.result (8 + l)
+            known.ranges.v-length known.select-flushed.range-length hk
+            known.splat.ensures.value known.bitand-a.ensures.value
+            known.splat-2.ensures.value known.simd_lt-is_sub.ensures.value
+            known.splat-3.ensures.value known.simd_gt-is_nan.ensures.value
+            known.splat-4.ensures.value known.bitand-sign.ensures.value
+            known.select-flushed.ensures.value known.splat-5.ensures.value
+            known.bitor-qnan.ensures.value known.select-quiet.ensures.value in
+    let hex : get_or known.extract-2.result l 0 ≡ get_or known.select-quiet.result (8 + l) 0 =
+        grind (elements, known.extract-2.ensures.value, hl) in
+    let hvl : get_or known.args.v (8 + l) 0 < 65536 = known.ranges.v-lanes (8 + l) hk in
+    let hlt16 : get_or known.extract-2.result l 0 < 65536 =
+        let hblt = bf16_branchless_lt_65536 (get_or known.args.v (8 + l) 0) hvl in
+        grind only (hex, hq, hblt) in
+    let hcast : get_or known.cast-2.result l 0 ≡ get_or known.extract-2.result l 0 =
+        cast_u16_to_u32_lane known.extract-2.result known.cast-2.result l
+            known.cast-2.ensures.value (omega only (known.extract-2.range-length, hl)) hlt16 in
+    let hsh_sp = u_splat_lane 8 16 l known.splat-sh16.result known.splat-sh16.ensures.value hl in
+    let hshl = u_bin_lane u32.shl known.cast-2.result known.splat-sh16.result known.shl-hi.result l
+        known.shl-hi.ensures.value
+        (omega only (known.cast-2.range-length, hl))
+        (omega only (known.splat-sh16.range-length, hl)) in
+    let hspec = bf16_branchless_eq_spec (get_or known.args.v (8 + l) 0) hvl in
+    let hblt = bf16_branchless_lt_65536 (get_or known.args.v (8 + l) 0) hvl in
+    let hmod : (bf16_branchless_16 (get_or known.args.v (8 + l) 0) * 65536) % 4294967296
+             ≡ bf16_branchless_16 (get_or known.args.v (8 + l) 0) * 65536 =
+        mod-eq_of_lt (omega only hblt) in
+    grind only (hq, hex, hcast, hsh_sp, hshl, hmod, hspec)
+
+pub widen_u32_4_to_f64x4-returns {𝓁} : widen_u32_4_to_f64x4-returns-goal {𝓁}
+widen_u32_4_to_f64x4-returns known =
+    let hlen : length known.from_array.result ≡ 4 = known.from_array.range-length in
+    let c0 = simd_cast64 binary64 known.from_array.result known.cast.result 0 known.cast.ensures.value (omega only hlen) in
+    let c1 = simd_cast64 binary64 known.from_array.result known.cast.result 1 known.cast.ensures.value (omega only hlen) in
+    let c2 = simd_cast64 binary64 known.from_array.result known.cast.result 2 known.cast.ensures.value (omega only hlen) in
+    let c3 = simd_cast64 binary64 known.from_array.result known.cast.result 3 known.cast.ensures.value (omega only hlen) in
+    let e0 = c0 ∙ ap (rounded binary64) (ap (λ xs. lane_f64 xs 0) known.from_array.ensures.value ∙ known.from_bits.ensures.value) in
+    let e1 = c1 ∙ ap (rounded binary64) (ap (λ xs. lane_f64 xs 1) known.from_array.ensures.value ∙ known.from_bits-2.ensures.value) in
+    let e2 = c2 ∙ ap (rounded binary64) (ap (λ xs. lane_f64 xs 2) known.from_array.ensures.value ∙ known.from_bits-3.ensures.value) in
+    let e3 = c3 ∙ ap (rounded binary64) (ap (λ xs. lane_f64 xs 3) known.from_array.ensures.value ∙ known.from_bits-4.ensures.value) in
+    (e0, e1, e2, e3)
+
+pub sbf16tos_opt-vec16-preserved {𝓁} : sbf16tos_opt-vec16-preserved-goal {𝓁}
+sbf16tos_opt-vec16-preserved known =
+    let hi_le : known.i.result ≤ known.args.n = omega only (known.vec16-test.is, known.i.is) in
+    let hlen : length known.borrow-store_u32x8-2.new ≡ length known.args.dst.old =
+        grind only (known.vec16.invariant.1, known.store_u32x8.ensures.len, known.store_u32x8-2.ensures.len) in
+    let hvals : (j : ℕ) → j < known.i.result
+            → get_or known.borrow-store_u32x8-2.new j 0 ≡ bf16_to_f32_bits_spec (get_or known.args.src.now j 0) =
+        λ j hj.
+        let c1 : (j < known.vec16.i) ⊎ (known.vec16.i ≤ j) = omega in
+        elim c1 [
+            inl hlt ↦
+                let s2 = known.store_u32x8-2.ensures.before j (omega only hlt) in
+                let s1 = known.store_u32x8.ensures.before j hlt in
+                let prev = known.vec16.invariant.2 j hlt in
+                s2 ∙ s1 ∙ prev
+          | inr hge ↦
+                let c2 : (j < known.vec16.i + 8) ⊎ (known.vec16.i + 8 ≤ j) = omega in
+                elim c2 [
+                    inl hlo ↦
+                        let l = j - known.vec16.i in
+                        let hl : l < 8 = omega only (hge, hlo) in
+                        let eq_j : known.vec16.i + l ≡ j = omega only hge in
+                        let s2 = known.store_u32x8-2.ensures.before j hlo in
+                        let s1 = ap (λ idx. get_or known.borrow-store_u32x8.new idx 0) (sym eq_j)
+                            ∙ known.store_u32x8.ensures.inside l hl in
+                        let hk = known.bf16_to_f32_bits_u16x16-lo.ensures.lo l hl in
+                        let hv : get_or known.from_slice-v.result l 0 ≡ get_or known.args.src.now j 0 =
+                            grind (elements, known.from_slice-v.ensures.value, known.split_at.ensures.rest, hl, eq_j) in
+                        s2 ∙ s1 ∙ hk ∙ ap bf16_to_f32_bits_spec hv
+                  | inr hhi ↦
+                        let l = j - (known.vec16.i + 8) in
+                        let hl : l < 8 = omega only (hhi, hj, known.i.is) in
+                        let eq_j : (known.vec16.i + 8) + l ≡ j = omega only hhi in
+                        let s2 = ap (λ idx. get_or known.borrow-store_u32x8-2.new idx 0) (sym eq_j)
+                            ∙ known.store_u32x8-2.ensures.inside l hl in
+                        let hk = known.bf16_to_f32_bits_u16x16-lo.ensures.hi l hl in
+                        let hv : get_or known.from_slice-v.result (8 + l) 0 ≡ get_or known.args.src.now j 0 =
+                            grind (elements, known.from_slice-v.ensures.value, known.split_at.ensures.rest, hl, eq_j) in
+                        s2 ∙ hk ∙ ap bf16_to_f32_bits_spec hv
+                ]
+        ] in
+    let hunch : (j : ℕ) → known.i.result ≤ j
+            → get_or known.borrow-store_u32x8-2.new j 0 ≡ get_or known.args.dst.old j 0 =
+        λ j hj.
+        let s2 = known.store_u32x8-2.ensures.after j (omega only (hj, known.i.is)) in
+        let s1 = known.store_u32x8.ensures.after j (omega only (hj, known.i.is)) in
+        let prev = known.vec16.invariant.3 j (omega only (hj, known.i.is)) in
+        s2 ∙ s1 ∙ prev in
+    (hi_le, hlen, hvals, hunch)
+
+pub dbf16tod_opt-vec16-preserved {𝓁} : dbf16tod_opt-vec16-preserved-goal {𝓁}
+dbf16tod_opt-vec16-preserved known =
+    let hi_le : known.i.result ≤ known.args.n = omega only (known.vec16-test.is, known.i.is) in
+    let hlen : length known.borrow-store_f64x4-4.new ≡ length known.args.dst.old =
+        grind only (known.vec16.invariant.1, known.store_f64x4.ensures.len, known.store_f64x4-2.ensures.len,
+                    known.store_f64x4-3.ensures.len, known.store_f64x4-4.ensures.len) in
+    let hv_at : (k : ℕ) → k < 16 → get_or known.from_slice-v.result k 0 ≡ get_or known.args.src.now (known.vec16.i + k) 0 =
+        λ k hk. grind (elements, known.from_slice-v.ensures.value, known.split_at.ensures.rest, hk) in
+    let hvals : (j : ℕ) → j < known.i.result
+            → lane_f64 known.borrow-store_f64x4-4.new j ≡ bf16_to_f64_spec (get_or known.args.src.now j 0) =
+        λ j hj.
+        let c0 : (j < known.vec16.i) ⊎ (known.vec16.i ≤ j) = omega in
+        elim c0 [
+            inl hlt ↦
+                known.store_f64x4-4.ensures.before j (omega only hlt)
+                ∙ known.store_f64x4-3.ensures.before j (omega only hlt)
+                ∙ known.store_f64x4-2.ensures.before j (omega only hlt)
+                ∙ known.store_f64x4.ensures.before j hlt
+                ∙ known.vec16.invariant.2 j hlt
+          | inr hge ↦
+                let c1 : (j < known.vec16.i + 4) ⊎ (known.vec16.i + 4 ≤ j) = omega in
+                elim c1 [
+                    inl h0 ↦
+                        let l = j - known.vec16.i in
+                        let hl : l < 4 = omega only (hge, h0) in
+                        let eq_j : known.vec16.i + l ≡ j = omega only hge in
+                        let s4 = known.store_f64x4-4.ensures.before j (omega only h0) in
+                        let s3 = known.store_f64x4-3.ensures.before j (omega only h0) in
+                        let s2 = known.store_f64x4-2.ensures.before j h0 in
+                        let s1 = ap (λ idx. lane_f64 known.borrow-store_f64x4.new idx) (sym eq_j)
+                            ∙ known.store_f64x4.ensures.inside l hl in
+                        let hw : lane_f64 known.widen_u32_4_to_f64x4.result l
+                                ≡ rounded binary64 (to_f32 (get_or known.bf16_to_f32_bits_u16x16-lo.result.0 l 0)) =
+                            fin4_cases {P = λ r. lane_f64 known.widen_u32_4_to_f64x4.result r
+                                ≡ rounded binary64 (to_f32 (get_or known.bf16_to_f32_bits_u16x16-lo.result.0 r 0))}
+                                (known.widen_u32_4_to_f64x4.ensures.value.0
+                                 ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                      (get_elem_to_get_or known.to_array-a.result 0 known.element-a.value known.element-a.is
+                                       ∙ ap (λ xs. get_or xs 0 0) known.to_array-a.ensures.value))
+                                (known.widen_u32_4_to_f64x4.ensures.value.1
+                                 ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                      (get_elem_to_get_or known.to_array-a.result 1 known.element-a-2.value known.element-a-2.is
+                                       ∙ ap (λ xs. get_or xs 1 0) known.to_array-a.ensures.value))
+                                (known.widen_u32_4_to_f64x4.ensures.value.2
+                                 ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                      (get_elem_to_get_or known.to_array-a.result 2 known.element-a-3.value known.element-a-3.is
+                                       ∙ ap (λ xs. get_or xs 2 0) known.to_array-a.ensures.value))
+                                (known.widen_u32_4_to_f64x4.ensures.value.3
+                                 ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                      (get_elem_to_get_or known.to_array-a.result 3 known.element-a-4.value known.element-a-4.is
+                                       ∙ ap (λ xs. get_or xs 3 0) known.to_array-a.ensures.value))
+                                l hl in
+                        let hk = known.bf16_to_f32_bits_u16x16-lo.ensures.lo l (omega only hl) in
+                        let hsrc = hv_at l (omega only hl) ∙ ap (λ idx. get_or known.args.src.now idx 0) eq_j in
+                        s4 ∙ s3 ∙ s2 ∙ s1 ∙ hw ∙ ap (λ x. rounded binary64 (to_f32 x)) (hk ∙ ap bf16_to_f32_bits_spec hsrc)
+                  | inr hge4 ↦
+                        let c2 : (j < known.vec16.i + 8) ⊎ (known.vec16.i + 8 ≤ j) = omega in
+                        elim c2 [
+                            inl h1 ↦
+                                let l = j - (known.vec16.i + 4) in
+                                let hl : l < 4 = omega only (hge4, h1) in
+                                let eq_j : (known.vec16.i + 4) + l ≡ j = omega only hge4 in
+                                let s4 = known.store_f64x4-4.ensures.before j (omega only h1) in
+                                let s3 = known.store_f64x4-3.ensures.before j h1 in
+                                let s2 = ap (λ idx. lane_f64 known.borrow-store_f64x4-2.new idx) (sym eq_j)
+                                    ∙ known.store_f64x4-2.ensures.inside l hl in
+                                let hw : lane_f64 known.widen_u32_4_to_f64x4-2.result l
+                                        ≡ rounded binary64 (to_f32 (get_or known.bf16_to_f32_bits_u16x16-lo.result.0 (4 + l) 0)) =
+                                    fin4_cases {P = λ r. lane_f64 known.widen_u32_4_to_f64x4-2.result r
+                                        ≡ rounded binary64 (to_f32 (get_or known.bf16_to_f32_bits_u16x16-lo.result.0 (4 + r) 0))}
+                                        (known.widen_u32_4_to_f64x4-2.ensures.value.0
+                                         ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                              (get_elem_to_get_or known.to_array-a.result 4 known.element-a-5.value known.element-a-5.is
+                                               ∙ ap (λ xs. get_or xs 4 0) known.to_array-a.ensures.value))
+                                        (known.widen_u32_4_to_f64x4-2.ensures.value.1
+                                         ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                              (get_elem_to_get_or known.to_array-a.result 5 known.element-a-6.value known.element-a-6.is
+                                               ∙ ap (λ xs. get_or xs 5 0) known.to_array-a.ensures.value))
+                                        (known.widen_u32_4_to_f64x4-2.ensures.value.2
+                                         ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                              (get_elem_to_get_or known.to_array-a.result 6 known.element-a-7.value known.element-a-7.is
+                                               ∙ ap (λ xs. get_or xs 6 0) known.to_array-a.ensures.value))
+                                        (known.widen_u32_4_to_f64x4-2.ensures.value.3
+                                         ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                              (get_elem_to_get_or known.to_array-a.result 7 known.element-a-8.value known.element-a-8.is
+                                               ∙ ap (λ xs. get_or xs 7 0) known.to_array-a.ensures.value))
+                                        l hl in
+                                let hk = known.bf16_to_f32_bits_u16x16-lo.ensures.lo (4 + l) (omega only hl) in
+                                let hsrc = hv_at (4 + l) (omega only hl) ∙ ap (λ idx. get_or known.args.src.now idx 0) (omega only eq_j) in
+                                s4 ∙ s3 ∙ s2 ∙ hw ∙ ap (λ x. rounded binary64 (to_f32 x)) (hk ∙ ap bf16_to_f32_bits_spec hsrc)
+                          | inr hge8 ↦
+                                let c3 : (j < known.vec16.i + 12) ⊎ (known.vec16.i + 12 ≤ j) = omega in
+                                elim c3 [
+                                    inl h2 ↦
+                                        let l = j - (known.vec16.i + 8) in
+                                        let hl : l < 4 = omega only (hge8, h2) in
+                                        let eq_j : (known.vec16.i + 8) + l ≡ j = omega only hge8 in
+                                        let s4 = known.store_f64x4-4.ensures.before j h2 in
+                                        let s3 = ap (λ idx. lane_f64 known.borrow-store_f64x4-3.new idx) (sym eq_j)
+                                            ∙ known.store_f64x4-3.ensures.inside l hl in
+                                        let hw : lane_f64 known.widen_u32_4_to_f64x4-3.result l
+                                                ≡ rounded binary64 (to_f32 (get_or known.bf16_to_f32_bits_u16x16-lo.result.1 l 0)) =
+                                            fin4_cases {P = λ r. lane_f64 known.widen_u32_4_to_f64x4-3.result r
+                                                ≡ rounded binary64 (to_f32 (get_or known.bf16_to_f32_bits_u16x16-lo.result.1 r 0))}
+                                                (known.widen_u32_4_to_f64x4-3.ensures.value.0
+                                                 ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                                      (get_elem_to_get_or known.to_array-b.result 0 known.element-b.value known.element-b.is
+                                                       ∙ ap (λ xs. get_or xs 0 0) known.to_array-b.ensures.value))
+                                                (known.widen_u32_4_to_f64x4-3.ensures.value.1
+                                                 ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                                      (get_elem_to_get_or known.to_array-b.result 1 known.element-b-2.value known.element-b-2.is
+                                                       ∙ ap (λ xs. get_or xs 1 0) known.to_array-b.ensures.value))
+                                                (known.widen_u32_4_to_f64x4-3.ensures.value.2
+                                                 ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                                      (get_elem_to_get_or known.to_array-b.result 2 known.element-b-3.value known.element-b-3.is
+                                                       ∙ ap (λ xs. get_or xs 2 0) known.to_array-b.ensures.value))
+                                                (known.widen_u32_4_to_f64x4-3.ensures.value.3
+                                                 ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                                      (get_elem_to_get_or known.to_array-b.result 3 known.element-b-4.value known.element-b-4.is
+                                                       ∙ ap (λ xs. get_or xs 3 0) known.to_array-b.ensures.value))
+                                                l hl in
+                                        let hk = known.bf16_to_f32_bits_u16x16-lo.ensures.hi l (omega only hl) in
+                                        let hsrc = hv_at (8 + l) (omega only hl) ∙ ap (λ idx. get_or known.args.src.now idx 0) (omega only eq_j) in
+                                        s4 ∙ s3 ∙ hw ∙ ap (λ x. rounded binary64 (to_f32 x)) (hk ∙ ap bf16_to_f32_bits_spec hsrc)
+                                  | inr hge12 ↦
+                                        let l = j - (known.vec16.i + 12) in
+                                        let hl : l < 4 = omega only (hge12, hj, known.i.is) in
+                                        let eq_j : (known.vec16.i + 12) + l ≡ j = omega only hge12 in
+                                        let s4 = ap (λ idx. lane_f64 known.borrow-store_f64x4-4.new idx) (sym eq_j)
+                                            ∙ known.store_f64x4-4.ensures.inside l hl in
+                                        let hw : lane_f64 known.widen_u32_4_to_f64x4-4.result l
+                                                ≡ rounded binary64 (to_f32 (get_or known.bf16_to_f32_bits_u16x16-lo.result.1 (4 + l) 0)) =
+                                            fin4_cases {P = λ r. lane_f64 known.widen_u32_4_to_f64x4-4.result r
+                                                ≡ rounded binary64 (to_f32 (get_or known.bf16_to_f32_bits_u16x16-lo.result.1 (4 + r) 0))}
+                                                (known.widen_u32_4_to_f64x4-4.ensures.value.0
+                                                 ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                                      (get_elem_to_get_or known.to_array-b.result 4 known.element-b-5.value known.element-b-5.is
+                                                       ∙ ap (λ xs. get_or xs 4 0) known.to_array-b.ensures.value))
+                                                (known.widen_u32_4_to_f64x4-4.ensures.value.1
+                                                 ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                                      (get_elem_to_get_or known.to_array-b.result 5 known.element-b-6.value known.element-b-6.is
+                                                       ∙ ap (λ xs. get_or xs 5 0) known.to_array-b.ensures.value))
+                                                (known.widen_u32_4_to_f64x4-4.ensures.value.2
+                                                 ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                                      (get_elem_to_get_or known.to_array-b.result 6 known.element-b-7.value known.element-b-7.is
+                                                       ∙ ap (λ xs. get_or xs 6 0) known.to_array-b.ensures.value))
+                                                (known.widen_u32_4_to_f64x4-4.ensures.value.3
+                                                 ∙ ap (λ x. rounded binary64 (to_f32 x))
+                                                      (get_elem_to_get_or known.to_array-b.result 7 known.element-b-8.value known.element-b-8.is
+                                                       ∙ ap (λ xs. get_or xs 7 0) known.to_array-b.ensures.value))
+                                                l hl in
+                                        let hk = known.bf16_to_f32_bits_u16x16-lo.ensures.hi (4 + l) (omega only hl) in
+                                        let hsrc = hv_at (8 + (4 + l)) (omega only hl) ∙ ap (λ idx. get_or known.args.src.now idx 0) (omega only eq_j) in
+                                        s4 ∙ hw ∙ ap (λ x. rounded binary64 (to_f32 x)) (hk ∙ ap bf16_to_f32_bits_spec hsrc)
+                                ]
+                        ]
+                ]
+        ] in
+    let hunch : (j : ℕ) → known.i.result ≤ j
+            → lane_f64 known.borrow-store_f64x4-4.new j ≡ lane_f64 known.args.dst.old j =
+        λ j hj.
+        known.store_f64x4-4.ensures.after j (omega only (hj, known.i.is))
+        ∙ known.store_f64x4-3.ensures.after j (omega only (hj, known.i.is))
+        ∙ known.store_f64x4-2.ensures.after j (omega only (hj, known.i.is))
+        ∙ known.store_f64x4.ensures.after j (omega only (hj, known.i.is))
+        ∙ known.vec16.invariant.3 j (omega only (hj, known.i.is)) in
+    (hi_le, hlen, hvals, hunch)

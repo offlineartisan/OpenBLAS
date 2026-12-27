@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: BSD-3-Clause
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI FFI bridge exporting proved `openblas_base` and `openblas_opt` kernels
+//! into `libopenblas_rattle.so`.
+
+use openblas_base::{bf16_to_f32_bits_base, sbf16tos_base, sbf16tos_strided_base};
+use openblas_opt::{bf16_to_f32_bits_branchless, sbf16tos_opt, sbf16tos_strided_opt};
+
+ghost { from native.List use get_or };
+ghost { from Rattle.openblas_base.specs use bf16_to_f32_bits_spec, bf16_to_f64_spec, lane_f64 };
+
+#[unsafe(no_mangle)]
+pub extern "C" fn openblas_rattle_sbf16tos_base(n: usize, src: &[u16], dst: &mut [u32])
+    requires { (n ≤ length src.now) × (n ≤ length dst.old) }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((i : ℕ) → i < n → get_or dst.new i 0 ≡ bf16_to_f32_bits_spec (get_or src.now i 0))
+    }
+{
+    sbf16tos_base(n, src, dst);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn openblas_rattle_sbf16tos_opt(n: usize, src: &[u16], dst: &mut [u32])
+    requires { (n ≤ length src.now) × (n ≤ length dst.old) }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((i : ℕ) → i < n → get_or dst.new i 0 ≡ bf16_to_f32_bits_spec (get_or src.now i 0))
+    }
+{
+    sbf16tos_opt(n, src, dst);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn openblas_rattle_sbf16tos_strided_base(
+    n: usize,
+    src: &[u16],
+    inc_in: usize,
+    dst: &mut [u32],
+    inc_out: usize,
+)
+    requires {
+        (1 ≤ inc_in)
+        × (1 ≤ inc_out)
+        × (n * inc_in ≤ length src.now)
+        × (n * inc_out ≤ length dst.old)
+    }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((i : ℕ) → i < n
+            → get_or dst.new (i * inc_out) 0
+              ≡ bf16_to_f32_bits_spec (get_or src.now (i * inc_in) 0))
+    }
+{
+    sbf16tos_strided_base(n, src, inc_in, dst, inc_out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn openblas_rattle_sbf16tos_strided_opt(
+    n: usize,
+    src: &[u16],
+    inc_in: usize,
+    dst: &mut [u32],
+    inc_out: usize,
+)
+    requires {
+        (1 ≤ inc_in)
+        × (1 ≤ inc_out)
+        × (n * inc_in ≤ length src.now)
+        × (n * inc_out ≤ length dst.old)
+    }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((i : ℕ) → i < n
+            → get_or dst.new (i * inc_out) 0
+              ≡ bf16_to_f32_bits_spec (get_or src.now (i * inc_in) 0))
+    }
+{
+    sbf16tos_strided_opt(n, src, inc_in, dst, inc_out);
+}
+
+#[inline(always)]
+fn widen_bits(x: u32) -> u64
+    ensures { result ≡ specs.widen_bits x }
+{
+    let bits = x as u64;
+    let e = (bits / 8388608) % 256;
+    let wide = if e == 0 { 0u64 } else if e == 255 { 2047u64 } else { e + 896 };
+    (bits / 2147483648) * 9223372036854775808 + wide * 4503599627370496 + (bits % 8388608) * 536870912
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn openblas_rattle_dbf16tod_base(n: usize, src: &[u16], dst: &mut [u64])
+    requires { (n ≤ length src.now) × (n ≤ length dst.old) }
+    ensures same_len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (i : ℕ) → i < n → get_or dst.new i 0 ≡ specs.widen_bits (bf16_to_f32_bits_spec (get_or src.now i 0))
+    }
+    ensures unchanged {
+        (i : ℕ) → n ≤ i → get_or dst.new i 0 ≡ get_or dst.old i 0
+    }
+{
+    let mut i: usize = 0;
+    'elems: while i < n {
+        dst[i] = widen_bits(bf16_to_f32_bits_base(src[i]));
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn openblas_rattle_dbf16tod_opt(n: usize, src: &[u16], dst: &mut [u64])
+    requires { (n ≤ length src.now) × (n ≤ length dst.old) }
+    ensures same_len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (i : ℕ) → i < n → get_or dst.new i 0 ≡ specs.widen_bits (bf16_to_f32_bits_spec (get_or src.now i 0))
+    }
+    ensures unchanged {
+        (i : ℕ) → n ≤ i → get_or dst.new i 0 ≡ get_or dst.old i 0
+    }
+{
+    let mut i: usize = 0;
+    'elems: while i < n {
+        dst[i] = widen_bits(bf16_to_f32_bits_branchless(src[i]));
+        i += 1;
+    }
+}
+

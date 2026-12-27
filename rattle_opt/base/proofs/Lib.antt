@@ -1,0 +1,11 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use get_elem_to_get_or, get_or_set_step
+from native.Bits use bit_or-lt-two-pow
+from native.List use elements, lengths
+from native.Nat use mod-eq_of_lt
+
+pub ruleset default_tactic = (auto, with_elements, elements, lengths, bit_or-lt-two-pow, mod-eq_of_lt, get_elem_to_get_or, get_or_set_step)

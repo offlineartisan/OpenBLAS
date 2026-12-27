@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
+from native.Bool use eqb
+from std.Bool use cond
+
+-- Re-bias normal binary32 exponents. The input has already been flushed
+-- and quieted. Copy all fraction bits, including the NaN payload.
+abbrev pub widen_bits : ℕ → ℕ
+widen_bits x =
+    let e = (x / 8388608) % 256 in
+    let wide = cond (eqb e 0) 0 (cond (eqb e 255) 2047 (e + 896)) in
+    (x / 2147483648) * 9223372036854775808 + wide * 4503599627370496 + (x % 8388608) * 536870912

@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+-- Exact Regime A / IEEE-754 specification of OpenBLAS `kernel/x86_64/bf16to.c` (`bf16to_kernel_1`):
+-- - Positive denormals/zero (`b & 0xff80 == 0x0000`) -> `+0.0f` (`0x00000000`)
+-- - Negative denormals/zero (`b & 0xff80 == 0x8000`) -> `-0.0f` (`0x80000000`)
+-- - ±Inf (`b & 0x7fff == 0x7f80`) -> `b << 16`
+-- - NaNs (`b & 0x7fff > 0x7f80`) -> `(b | 0x0040) << 16` (forced quiet NaN, payload preserved)
+-- - Normals -> `b << 16`
+-- - Double-precision output (`dbf16tod_k`) -> exact IEEE-754 binary64 widening of the float32 value.
+
+pub from Rattle.dsp_core.specs use lane_f64
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌*◌
+from Rattle.core.specs.Numbers.Bits use to_f32
+from RattleIeee.Convert use rounded
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from std.Bool use cond, ◌||◌
+
+-- Exact 5-case specification mirroring `kernel/x86_64/bf16to.c:61-99`.
+abbrev pub bf16_to_f32_bits_spec : ℕ → ℕ
+bf16_to_f32_bits_spec b =
+    let top = bit_and b 65408 in
+    cond (eqb top 0)
+        0
+        (cond (eqb top 32768)
+            2147483648
+            (cond (eqb top 32640 || eqb top 65408)
+                (cond (eqb (bit_and b 127) 0)
+                    (b * 65536)
+                    ((bit_or b 64) * 65536))
+                (b * 65536)))
+
+-- Exact double-precision widening of the bfloat16-to-float32 result.
+abbrev pub bf16_to_f64_spec : ℕ → Float
+bf16_to_f64_spec b = rounded binary64 (to_f32 (bf16_to_f32_bits_spec b))

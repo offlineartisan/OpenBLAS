@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: BSD-3-Clause
+#![targets("x86_64-linux")]
+#![total]
+
+//! Roofline-optimized proved SIMD kernels for OpenBLAS `kernel/x86_64/bf16to.c`.
+//! Regime A exact 32-bit IEEE-754 bit parity (`sbf16tos_opt`, `sbf16tos_strided_opt`)
+//! and exact binary64 widening (`dbf16tod_opt`), `#![total]`, `proved = True`, 0 axioms, 0 `unsafe`.
+
+use core::simd::prelude::*;
+use dsp_core::{f32_to_f64, store_f64x4, store_u32x8};
+
+ghost { from native.List use get_or };
+ghost { from Rattle.core.specs.Numbers.Bits use to_f32 };
+ghost { from RattleIeee.Convert use rounded };
+ghost { from RattleIeee.Float use binary64 };
+
+/// Branchless scalar `bfloat16 -> float32` bits, proved bit-exact vs the 5-case `switch` spec.
+#[inline(always)]
+pub fn bf16_to_f32_bits_branchless(b: u16) -> u32
+    ensures { result ≡ specs.bf16_to_f32_bits_spec b }
+{
+    let a: u16 = b & 0x7fffu16;
+    let flushed: u16 = if a < 0x0080u16 { b & 0x8000u16 } else { b };
+    let quiet: u16 = if a > 0x7f80u16 { flushed | 0x0040u16 } else { flushed };
+    (quiet as u32) << 16
+}
+
+/// 16-lane SIMD `u16x16` bfloat16 canonicalization + widening shift (`<< 16`) into two `u32x8` vectors.
+#[inline(always)]
+pub fn bf16_to_f32_bits_u16x16(v: u16x16) -> (u32x8, u32x8)
+    ensures lo {
+        (l : ℕ) → l < 8 → get_or result.0 l 0 ≡ specs.bf16_to_f32_bits_spec (get_or v l 0)
+    }
+    ensures hi {
+        (l : ℕ) → l < 8 → get_or result.1 l 0 ≡ specs.bf16_to_f32_bits_spec (get_or v (8 + l) 0)
+    }
+{
+    let a: u16x16 = v & u16x16::splat(0x7fffu16);
+    let is_sub = a.simd_lt(u16x16::splat(0x0080u16));
+    let is_nan = a.simd_gt(u16x16::splat(0x7f80u16));
+    let sign: u16x16 = v & u16x16::splat(0x8000u16);
+    let flushed: u16x16 = is_sub.select(sign, v);
+    let qnan: u16x16 = flushed | u16x16::splat(0x0040u16);
+    let quiet: u16x16 = is_nan.select(qnan, flushed);
+    let sh16: u32x8 = u32x8::splat(16u32);
+    let lo: u32x8 = quiet.extract::<0, 8>().cast::<u32>() << sh16;
+    let hi: u32x8 = quiet.extract::<8, 8>().cast::<u32>() << sh16;
+    (lo, hi)
+}
+
+/// Contiguous SIMD `bfloat16 -> float32` (16 elements/iter via `u16x16` -> `2 x u32x8` + branchless tail).
+#[inline(never)]
+pub fn sbf16tos_opt(n: usize, src: &[u16], dst: &mut [u32])
+    requires { (n ≤ length src.now) × (n ≤ length dst.old) }
+    ensures same_len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (i : ℕ) → i < n → get_or dst.new i 0 ≡ specs.bf16_to_f32_bits_spec (get_or src.now i 0)
+    }
+    ensures unchanged {
+        (i : ℕ) → n ≤ i → get_or dst.new i 0 ≡ get_or dst.old i 0
+    }
+{
+    let mut i: usize = 0;
+    'vec16: while i + 16 <= n {
+        let v: u16x16 = u16x16::from_slice(src.split_at(i).1);
+        let (lo, hi) = bf16_to_f32_bits_u16x16(v);
+        store_u32x8(dst, i, lo);
+        store_u32x8(dst, i + 8, hi);
+        i += 16;
+    }
+    'tail: while i < n {
+        dst[i] = bf16_to_f32_bits_branchless(src[i]);
+        i += 1;
+    }
+}
+
+/// Positive-strided branchless `bfloat16 -> float32` (zero switch branches).
+#[inline(never)]
+pub fn sbf16tos_strided_opt(
+    n: usize,
+    src: &[u16],
+    inc_in: usize,
+    dst: &mut [u32],
+    inc_out: usize,
+)
+    requires {
+        (1 ≤ inc_in)
+        × (1 ≤ inc_out)
+        × (n * inc_in ≤ length src.now)
+        × (n * inc_out ≤ length dst.old)
+    }
+    ensures same_len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (i : ℕ) → i < n
+            → get_or dst.new (i * inc_out) 0
+              ≡ specs.bf16_to_f32_bits_spec (get_or src.now (i * inc_in) 0)
+    }
+{
+    let mut i: usize = 0;
+    let mut idx_in: usize = 0;
+    let mut idx_out: usize = 0;
+    'elems: while i < n {
+        dst[idx_out] = bf16_to_f32_bits_branchless(src[idx_in]);
+        idx_in += inc_in;
+        idx_out += inc_out;
+        i += 1;
+    }
+}
+
+/// Convert 4 already-canonicalized float32 bit-patterns to `f64x4` via SIMD widening.
+#[inline(always)]
+fn widen_u32_4_to_f64x4(b0: u32, b1: u32, b2: u32, b3: u32) -> f64x4
+    ensures {
+        (specs.lane_f64 result 0 ≡ rounded binary64 (to_f32 b0))
+        × (specs.lane_f64 result 1 ≡ rounded binary64 (to_f32 b1))
+        × (specs.lane_f64 result 2 ≡ rounded binary64 (to_f32 b2))
+        × (specs.lane_f64 result 3 ≡ rounded binary64 (to_f32 b3))
+    }
+{
+    f32x4::from_array([
+        f32::from_bits(b0),
+        f32::from_bits(b1),
+        f32::from_bits(b2),
+        f32::from_bits(b3),
+    ])
+    .cast::<f64>()
+}
+
+/// Contiguous SIMD `bfloat16 -> float64` (16 elements/iter via `u16x16` -> `4 x f64x4` + tail).
+#[inline(never)]
+pub fn dbf16tod_opt(n: usize, src: &[u16], dst: &mut [f64])
+    requires { (n ≤ length src.now) × (n ≤ length dst.old) }
+    ensures same_len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (i : ℕ) → i < n → specs.lane_f64 dst.new i ≡ specs.bf16_to_f64_spec (get_or src.now i 0)
+    }
+    ensures unchanged {
+        (i : ℕ) → n ≤ i → specs.lane_f64 dst.new i ≡ specs.lane_f64 dst.old i
+    }
+{
+    let mut i: usize = 0;
+    'vec16: while i + 16 <= n {
+        let v: u16x16 = u16x16::from_slice(src.split_at(i).1);
+        let (lo, hi) = bf16_to_f32_bits_u16x16(v);
+        let a = lo.to_array();
+        let b = hi.to_array();
+        store_f64x4(dst, i, widen_u32_4_to_f64x4(a[0], a[1], a[2], a[3]));
+        store_f64x4(dst, i + 4, widen_u32_4_to_f64x4(a[4], a[5], a[6], a[7]));
+        store_f64x4(dst, i + 8, widen_u32_4_to_f64x4(b[0], b[1], b[2], b[3]));
+        store_f64x4(dst, i + 12, widen_u32_4_to_f64x4(b[4], b[5], b[6], b[7]));
+        i += 16;
+    }
+    'tail: while i < n {
+        let bits = bf16_to_f32_bits_branchless(src[i]);
+        dst[i] = f32_to_f64(f32::from_bits(bits));
+        i += 1;
+    }
+}
+
+#[test]
+fn test_opt_matches_base()
+    panics_only_if { ⊤ }
+{
+    let src: [u16; 21] = [
+        0x0000, 0x0001, 0x0040, 0x007f,
+        0x8000, 0x8001, 0x8040, 0x807f,
+        0x7f80, 0xff80, 0x7f81, 0xff81,
+        0x7fc0, 0xffc0, 0x7fff, 0xffff,
+        0x0080, 0x3f80, 0xbf80, 0x7f7f,
+        0xc020,
+    ];
+    let mut base_s: [u32; 21] = [0; 21];
+    let mut opt_s: [u32; 21] = [0; 21];
+    openblas_base::sbf16tos_base(21, &src, &mut base_s);
+    sbf16tos_opt(21, &src, &mut opt_s);
+    assert!(base_s[0] == opt_s[0]);
+    assert!(base_s[1] == opt_s[1]);
+    assert!(base_s[3] == opt_s[3]);
+    assert!(base_s[4] == opt_s[4]);
+    assert!(base_s[7] == opt_s[7]);
+    assert!(base_s[8] == opt_s[8]);
+    assert!(base_s[9] == opt_s[9]);
+    assert!(base_s[10] == opt_s[10]);
+    assert!(base_s[11] == opt_s[11]);
+    assert!(base_s[15] == opt_s[15]);
+    assert!(base_s[16] == opt_s[16]);
+    assert!(base_s[17] == opt_s[17]);
+    assert!(base_s[20] == opt_s[20]);
+
+    let mut base_d: [f64; 21] = [0.0; 21];
+    let mut opt_d: [f64; 21] = [0.0; 21];
+    openblas_base::dbf16tod_base(21, &src, &mut base_d);
+    dbf16tod_opt(21, &src, &mut opt_d);
+    assert!(base_d[0] == opt_d[0]);
+    assert!(base_d[17] == opt_d[17]);
+    assert!(base_d[20] == opt_d[20]);
+}

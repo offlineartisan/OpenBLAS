@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.openblas_base.crate.given use
+    dbf16tod_base-given, sbf16tos_base-given, sbf16tos_strided_base-given
+from Rattle.openblas_base.specs use bf16_to_f32_bits_spec, bf16_to_f64_spec, lane_f64
+from native.List use get_or, length
+from std.Path use ◌≡◌
+
+abbrev pub sbf16tos_base {𝓁} : sbf16tos_base-given {𝓁, _}
+sbf16tos_base = record {
+    elems = λ now.
+        (now.i ≤ now.n)
+        × (length now.dst.old ≡ length now.args.dst.old)
+        × ((j : ℕ) → j < now.i → get_or now.dst.old j 0 ≡ bf16_to_f32_bits_spec (get_or now.src.now j 0))
+        × ((j : ℕ) → now.i ≤ j → get_or now.dst.old j 0 ≡ get_or now.args.dst.old j 0);
+    elems-measure = λ now. now.n - now.i;
+}
+
+abbrev pub sbf16tos_strided_base {𝓁} : sbf16tos_strided_base-given {𝓁, _}
+sbf16tos_strided_base = record {
+    elems = λ now.
+        (now.i ≤ now.n)
+        × (now.idx_in ≡ now.i * now.inc_in)
+        × (now.idx_out ≡ now.i * now.inc_out)
+        × (length now.dst.old ≡ length now.args.dst.old)
+        × ((j : ℕ) → j < now.i
+            → get_or now.dst.old (j * now.inc_out) 0
+              ≡ bf16_to_f32_bits_spec (get_or now.src.now (j * now.inc_in) 0));
+    elems-measure = λ now. now.n - now.i;
+}
+
+abbrev pub dbf16tod_base {𝓁} : dbf16tod_base-given {𝓁, _}
+dbf16tod_base = record {
+    elems = λ now.
+        (now.i ≤ now.n)
+        × (length now.dst.old ≡ length now.args.dst.old)
+        × ((j : ℕ) → j < now.i → lane_f64 now.dst.old j ≡ bf16_to_f64_spec (get_or now.src.now j 0))
+        × ((j : ℕ) → now.i ≤ j → lane_f64 now.dst.old j ≡ lane_f64 now.args.dst.old j);
+    elems-measure = λ now. now.n - now.i;
+}
